@@ -3,14 +3,29 @@ import axios from 'axios'
 import * as cheerio from 'cheerio'
 import OpenAI from 'openai'
 
+function parseInstagramUrl(input: string): string | null {
+  try {
+    const url = new URL(input.trim())
+    const isInstagram = ['instagram.com', 'www.instagram.com', 'm.instagram.com'].includes(url.hostname)
+    const post = url.pathname.match(/\/(p|reels?|tv)\/([\w-]+)/)
+    if (!isInstagram || !post) return null
+    return `https://www.instagram.com/${post[1] === 'reels' ? 'reel' : post[1]}/${post[2]}/`
+  } catch {
+    return null
+  }
+}
+
+// 메타 설명은 `120 likes, 5 comments - user on May 1, 2025: "캡션"` 형식이다
+function cleanCaption(description: string): string {
+  const text = description.trim()
+  const quoted = text.match(/^[^"“]*:\s*["“]([\s\S]*)["”]\.?$/)
+  if (quoted) return quoted[1].trim()
+  return /^([\d.,]+[KM]?\s+likes?\b|좋아요\s)/i.test(text) ? '' : text
+}
+
 // Instagram 캡션 추출 함수
 async function getInstagramCaption(url: string): Promise<string> {
   try {
-    // Instagram URL 검증
-    if (!url.includes('instagram.com')) {
-      throw new Error('유효한 Instagram URL이 아닙니다.')
-    }
-
     // Instagram 페이지 가져오기
     const response = await axios.get(url, {
       headers: {
@@ -43,13 +58,7 @@ async function getInstagramCaption(url: string): Promise<string> {
       })
     }
 
-    // 캡션 정제 (Instagram 특유의 텍스트 제거)
-    if (caption) {
-      // "Likes, X Comments" 같은 패턴 제거
-      caption = caption.replace(/^\d+\s*(Likes|Comments|likes|comments).*/i, '')
-      caption = caption.replace(/^.*?on Instagram:?\s*/i, '')
-      caption = caption.trim()
-    }
+    caption = cleanCaption(caption)
 
     if (!caption) {
       throw new Error('캡션을 찾을 수 없습니다. URL을 확인해주세요.')
@@ -112,8 +121,8 @@ async function generateComments(caption: string, count: number): Promise<string[
     // 생성된 댓글을 줄 단위로 분리하고 정제
     const comments = result
       .split('\n')
-      .map(comment => comment.trim())
-      .filter(comment => comment.length > 0 && !comment.match(/^\d+\.|^-/)) // 번호나 불릿 제거
+      .map(comment => comment.trim().replace(/^(\d+[.)]|[-•])\s+/, ''))
+      .filter(comment => comment.length > 0)
       .slice(0, count)
 
     if (comments.length === 0) {
@@ -143,6 +152,14 @@ export async function POST(request: NextRequest) {
       )
     }
 
+    const postUrl = parseInstagramUrl(instagramUrl)
+    if (!postUrl) {
+      return NextResponse.json(
+        { error: '유효한 Instagram 게시물 URL이 아닙니다.' },
+        { status: 400 }
+      )
+    }
+
     if (!commentCount || typeof commentCount !== 'number' || commentCount < 1 || commentCount > 20) {
       return NextResponse.json(
         { error: '댓글 개수는 1-20 사이여야 합니다.' },
@@ -151,7 +168,7 @@ export async function POST(request: NextRequest) {
     }
 
     // 1. Instagram 캡션 가져오기
-    const caption = await getInstagramCaption(instagramUrl)
+    const caption = await getInstagramCaption(postUrl)
 
     // 2. AI 댓글 생성
     const comments = await generateComments(caption, commentCount)
